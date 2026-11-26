@@ -12,7 +12,7 @@ export const registerSchema = z
   .object({
     body: z.object({
       email: z.string().email(),
-      phone: z.string().min(7).max(32).optional(),
+      phone: z.string().min(7).max(32).regex(/^\+?[0-9][0-9\s().-]{5,30}$/).optional(),
       password,
       firstName: z.string().min(1).max(80),
       lastName: z.string().min(1).max(80),

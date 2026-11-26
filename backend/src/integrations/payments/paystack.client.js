@@ -3,8 +3,6 @@ import { env } from '../../config/env.js';
 import { AppError } from '../../utils/app-error.js';
 import { safeEqual } from '../../utils/crypto.js';
 
-const baseUrl = env.PAYSTACK_API_URL || 'https://api.paystack.co';
-
 export function verifyPaystackSignature(rawBody, signature) {
   if (!env.PAYSTACK_WEBHOOK_SECRET && !env.PAYSTACK_SECRET_KEY) {
     throw new AppError('Paystack webhook signing key is not configured.', {
@@ -13,7 +11,7 @@ export function verifyPaystackSignature(rawBody, signature) {
     });
   }
 
-  const key = env.PAYSTACK_WEBHOOK_SECRET || env.PAYSTACK_SECRET_KEY;
+  const key = env.PAYSTACK_SECRET_KEY || env.PAYSTACK_WEBHOOK_SECRET;
   const expected = createHmac('sha512', key).update(rawBody).digest('hex');
   return safeEqual(expected, signature || '');
 }
@@ -46,7 +44,7 @@ async function paystackRequest(path, options) {
     });
   }
 
-  const response = await fetch(`${baseUrl}${path}`, {
+  const response = await fetch(`${env.PAYSTACK_API_URL}${path}`, {
     method: options.method,
     headers: {
       Authorization: `Bearer ${env.PAYSTACK_SECRET_KEY}`,

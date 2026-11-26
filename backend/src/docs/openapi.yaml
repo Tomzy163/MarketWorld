@@ -2,11 +2,16 @@ openapi: 3.1.0
 info:
   title: MarketWorld API
   version: 0.1.0
-  description: Foundation API for MarketWorld authentication, sessions, users, and health checks.
+  description: Versioned authentication, user, health, and webhook API.
 servers:
   - url: /api/v1
 security:
   - bearerAuth: []
+tags:
+  - name: Auth
+  - name: Users
+  - name: Health
+  - name: Webhooks
 components:
   securitySchemes:
     bearerAuth:
@@ -14,200 +19,335 @@ components:
       scheme: bearer
       bearerFormat: JWT
   schemas:
-    ErrorResponse:
+    SuccessEnvelope:
+      type: object
+      required: [success, data, message, requestId]
+      properties:
+        success: { type: boolean, const: true }
+        data: { type: object, additionalProperties: true }
+        message: { type: string }
+        requestId: { type: string }
+    ErrorEnvelope:
       type: object
       required: [success, error, requestId]
       properties:
-        success:
-          type: boolean
-          const: false
+        success: { type: boolean, const: false }
         error:
           type: object
           required: [code, message]
           properties:
-            code:
-              type: string
-            message:
-              type: string
-        requestId:
-          type: string
+            code: { type: string }
+            message: { type: string }
+        requestId: { type: string }
     User:
       type: object
       properties:
-        id:
-          type: string
-          format: uuid
-        email:
-          type: string
-          format: email
-        role:
-          type: string
-          enum: [customer, seller, agent, admin, super_admin]
-        status:
-          type: string
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        phone: { type: [string, 'null'] }
+        firstName: { type: string }
+        lastName: { type: string }
+        role: { type: string, enum: [customer, seller, agent, admin, super_admin] }
+        status: { type: string }
+    RegisterRequest:
+      type: object
+      required: [email, password, firstName, lastName, role]
+      properties:
+        email: { type: string, format: email }
+        phone: { type: string, minLength: 7, maxLength: 32 }
+        password: { type: string, minLength: 12, maxLength: 128 }
+        firstName: { type: string, minLength: 1, maxLength: 80 }
+        lastName: { type: string, minLength: 1, maxLength: 80 }
+        role: { type: string, enum: [customer, seller] }
+        businessName: { type: string, description: Required for sellers }
+        legalName: { type: string }
+        storeName: { type: string }
+        storeSlug: { type: string, pattern: '^[a-z0-9-]+$' }
+        storeDescription: { type: string }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 1, maxLength: 128 }
+    SessionResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+  responses:
+    BadRequest:
+      description: Invalid request.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Unauthorized:
+      description: Authentication or credentials are invalid.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Forbidden:
+      description: Account or resource access is forbidden.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    NotFound:
+      description: Resource not found.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Conflict:
+      description: Resource conflicts with existing data.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    RateLimited:
+      description: Rate limit exceeded.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Unavailable:
+      description: A required service is unavailable.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
 paths:
   /auth/register:
     post:
-      security: []
-      summary: Register a customer or seller account.
       tags: [Auth]
+      security: []
+      summary: Register a customer or seller.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Account created; email verification is queued.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SuccessEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/login:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Authenticate with an email and password.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Access token and identity returned; refresh token is set in an httpOnly cookie.
+          headers:
+            Set-Cookie: { schema: { type: string }, description: httpOnly refresh cookie }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SuccessEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Rotate the opaque refresh token cookie.
+      responses:
+        '200':
+          description: New access token returned and refresh cookie rotated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SuccessEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Revoke the refresh token cookie.
+      responses:
+        '204': { description: Session revoked. }
+  /auth/forgot-password:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Request a password reset email.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [email, password, firstName, lastName, role]
+              required: [email]
               properties:
-                email:
-                  type: string
-                  format: email
-                password:
-                  type: string
-                  minLength: 12
-                firstName:
-                  type: string
-                lastName:
-                  type: string
-                role:
-                  type: string
-                  enum: [customer, seller]
-                businessName:
-                  type: string
-                  description: Required for seller registration.
+                email: { type: string, format: email }
       responses:
-        "201":
-          description: Registration created and verification email queued.
-        "400":
-          description: Validation failed.
-        "409":
-          description: Email already registered.
-  /auth/login:
-    post:
-      security: []
-      summary: Login with email and password.
-      tags: [Auth]
-      responses:
-        "200":
-          description: Access token returned and refresh token set in an httpOnly cookie.
-        "401":
-          description: Invalid credentials.
-        "403":
-          description: Email verification required.
-  /auth/refresh:
-    post:
-      security: []
-      summary: Rotate the refresh token cookie and return a new access token.
-      tags: [Auth]
-      responses:
-        "200":
-          description: Session refreshed.
-        "401":
-          description: Refresh token invalid or expired.
-  /auth/logout:
-    post:
-      security: []
-      summary: Revoke the active refresh token cookie.
-      tags: [Auth]
-      responses:
-        "204":
-          description: Logged out.
-  /auth/forgot-password:
-    post:
-      security: []
-      summary: Request a password reset email.
-      tags: [Auth]
-      responses:
-        "200":
-          description: Password reset request accepted.
+        '200': { description: Request accepted regardless of account existence. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /auth/reset-password:
     post:
+      tags: [Auth]
       security: []
       summary: Reset password using a one-time token.
-      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string, minLength: 32 }
+                password: { type: string, minLength: 12, maxLength: 128 }
       responses:
-        "200":
-          description: Password reset completed and sessions revoked.
+        '200': { description: Password changed and refresh sessions revoked. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /auth/verify-email:
     get:
-      security: []
-      summary: Verify an email address using a one-time token.
       tags: [Auth]
+      security: []
+      summary: Verify an email using a one-time token.
       parameters:
         - in: query
           name: token
           required: true
-          schema:
-            type: string
+          schema: { type: string, minLength: 32 }
       responses:
-        "200":
-          description: Email verified.
+        '200': { description: Email verified. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/google:
+    get:
+      tags: [Auth]
+      security: []
+      summary: Google OAuth placeholder.
+      responses:
+        '501': { description: Provider credentials and callback flow are not configured. }
+  /auth/google/callback:
+    get:
+      tags: [Auth]
+      security: []
+      summary: Google OAuth callback placeholder.
+      responses:
+        '501': { description: Provider credentials and callback flow are not configured. }
   /users/me:
     get:
-      summary: Return the authenticated user profile and resolved tenant context.
       tags: [Users]
+      summary: Read the authenticated user's profile and tenant context.
+      description: Any authenticated role; the user identity and tenant scope come from the access token and database.
       responses:
-        "200":
-          description: Current user.
-        "401":
-          description: Authentication required.
+        '200': { description: Current profile. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
     patch:
-      summary: Update the authenticated user's profile.
       tags: [Users]
+      summary: Update the authenticated user's profile.
+      description: Any authenticated role; only the current user's allowed profile fields can be changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                firstName: { type: string, minLength: 1, maxLength: 80 }
+                lastName: { type: string, minLength: 1, maxLength: 80 }
+                phone: { type: string, minLength: 7, maxLength: 32 }
       responses:
-        "200":
-          description: Profile updated.
+        '200': { description: Profile updated. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /users/me/password:
     patch:
-      summary: Change password and revoke existing sessions.
       tags: [Users]
+      summary: Change the authenticated user's password and revoke sessions.
+      description: Any authenticated role.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string, minLength: 1, maxLength: 128 }
+                newPassword: { type: string, minLength: 12, maxLength: 128 }
       responses:
-        "204":
-          description: Password changed.
+        '204': { description: Password changed. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /users/me/sessions:
     get:
-      summary: List refresh-token sessions for the authenticated user.
       tags: [Users]
+      summary: List the authenticated user's refresh-token sessions.
+      description: Any authenticated role; RLS is set from the current identity.
       responses:
-        "200":
-          description: Sessions returned.
+        '200': { description: Session list. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /users/me/sessions/{id}:
     delete:
-      summary: Revoke a refresh-token session.
       tags: [Users]
+      summary: Revoke one of the authenticated user's sessions.
       parameters:
         - in: path
           name: id
           required: true
-          schema:
-            type: string
-            format: uuid
+          schema: { type: string, format: uuid }
       responses:
-        "204":
-          description: Session revoked.
+        '204': { description: Session revoked. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /health:
     get:
+      tags: [Health]
       security: []
       summary: Basic service health.
-      tags: [Health]
       responses:
-        "200":
-          description: Service is reachable.
+        '200': { description: Service is reachable. }
   /health/live:
     get:
+      tags: [Health]
       security: []
       summary: Liveness probe.
-      tags: [Health]
       responses:
-        "200":
-          description: Process is live.
+        '200': { description: Process is live. }
   /health/ready:
     get:
-      security: []
-      summary: Readiness probe with database check.
       tags: [Health]
+      security: []
+      summary: Readiness probe for the database and configured Redis.
       responses:
-        "200":
-          description: Dependencies are ready.
-        "503":
-          description: Dependency is not ready.
+        '200': { description: Dependencies are ready. }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /webhooks/paystack:
+    post:
+      tags: [Webhooks]
+      security: []
+      summary: Verify and record a Paystack event once, then enqueue processing.
+      parameters:
+        - in: header
+          name: x-paystack-signature
+          required: true
+          description: HMAC SHA-512 signature of the exact raw request body using PAYSTACK_SECRET_KEY.
+          schema: { type: string, pattern: '^[a-fA-F0-9]{128}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              {
+                type: object,
+                required: [event, data],
+                properties: { event: { type: string }, data: { type: object } },
+              }
+      responses:
+        '200':
+          { description: Event accepted or already recorded; duplicate delivery is idempotent. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }

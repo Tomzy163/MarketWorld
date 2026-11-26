@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-const safeRequestId = /^[a-zA-Z0-9._:-]{8,128}$/;
+const safeRequestId = /^[A-Za-z0-9._-]{8,64}$/;
 
 export function requestId(request, response, next) {
   const incoming = request.get('x-request-id');

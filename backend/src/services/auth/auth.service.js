@@ -2,6 +2,7 @@ import { sha256 } from '../../utils/crypto.js';
 import { AppError } from '../../utils/app-error.js';
 import { env } from '../../config/env.js';
 import { withTransaction } from '../../db/transaction.js';
+import { setRlsContext } from '../../db/rls-context.js';
 import {
   activateVerifiedUser,
   createCustomerProfile,
@@ -18,11 +19,11 @@ import {
   createRefreshToken as createRefreshTokenRow,
   consumeEmailVerificationToken,
   consumePasswordResetToken,
-  findUsableRefreshToken,
   listSessionsForUser,
-  markRefreshTokenUsed,
+  findRefreshTokenByHash,
+  rotateRefreshToken,
+  revokeRefreshTokenFamily,
   revokeAllRefreshTokensForUser,
-  revokeRefreshToken,
   revokeRefreshTokenByHash,
   revokeSessionForUser,
 } from '../../repositories/token.repository.js';
@@ -40,6 +41,8 @@ import {
 } from './token.service.js';
 
 const allowedRegistrationRoles = new Set(['customer', 'seller']);
+const systemContext = { role: 'system' };
+const dummyPasswordHash = await hashPassword('MarketWorld invalid login timing sentinel');
 
 export async function register(input, context = {}) {
   if (!allowedRegistrationRoles.has(input.role)) {
@@ -132,26 +135,34 @@ export async function register(input, context = {}) {
     });
 
     return sanitizeRegistrationResult({ user, seller, store, customer, subscription });
-  });
+  }, systemContext);
 }
 
 export async function login(input, context = {}) {
-  return withTransaction(async (client) => {
+  const result = await withTransaction(async (client) => {
     const user = await findUserByEmail(client, input.email.toLowerCase());
+    const validPassword = await verifyPassword(input.password, user?.password_hash || dummyPasswordHash);
 
-    if (!user || !(await verifyPassword(input.password, user.password_hash))) {
-      await recordFailedLogin(client, input.email, context);
-      throw new AppError('Invalid email or password.', {
-        code: 'INVALID_CREDENTIALS',
-        statusCode: 401,
-      });
+    if (!user || !validPassword) {
+      await recordFailedLogin(client, user, input.email, context);
+      return { invalidCredentials: true };
     }
 
-    if (user.status !== 'active') {
+    if (user.status === 'pending_verification' || !user.email_verified_at) {
       throw new AppError('Email verification is required before login.', {
         code: 'EMAIL_NOT_VERIFIED',
         statusCode: 403,
       });
+    }
+
+    if (user.status === 'suspended') {
+      throw new AppError('This account has been suspended.', { code: 'ACCOUNT_SUSPENDED', statusCode: 403 });
+    }
+    if (user.status === 'banned') {
+      throw new AppError('This account has been banned.', { code: 'ACCOUNT_BANNED', statusCode: 403 });
+    }
+    if (user.status !== 'active') {
+      throw new AppError('This account has been disabled.', { code: 'ACCOUNT_DISABLED', statusCode: 403 });
     }
 
     const identity = await getIdentityContext(client, user.id);
@@ -182,7 +193,14 @@ export async function login(input, context = {}) {
       refreshToken: refresh.token,
       refreshExpiresAt: refresh.expiresAt,
     };
-  });
+  }, systemContext);
+  if (result.invalidCredentials) {
+    throw new AppError('Invalid email or password.', {
+      code: 'INVALID_CREDENTIALS',
+      statusCode: 401,
+    });
+  }
+  return result;
 }
 
 export async function authenticateAccessToken(token) {
@@ -197,6 +215,11 @@ export async function authenticateAccessToken(token) {
   }
 
   return withTransaction(async (client) => {
+    await setRlsContext(client, {
+      userId: payload.sub,
+      sellerId: payload.sellerId,
+      role: payload.role,
+    });
     const identity = await getIdentityContext(client, payload.sub);
 
     if (!identity || identity.user.status !== 'active') {
@@ -207,7 +230,7 @@ export async function authenticateAccessToken(token) {
     }
 
     return identity;
-  });
+  }, systemContext);
 }
 
 export async function refreshSession(refreshTokenValue, context = {}) {
@@ -218,11 +241,35 @@ export async function refreshSession(refreshTokenValue, context = {}) {
     });
   }
 
-  return withTransaction(async (client) => {
+  const result = await withTransaction(async (client) => {
     const tokenHash = hashRefreshToken(refreshTokenValue);
-    const stored = await findUsableRefreshToken(client, tokenHash);
+    const stored = await findRefreshTokenByHash(client, tokenHash);
 
     if (!stored) {
+      throw new AppError('Refresh token is invalid or expired.', {
+        code: 'INVALID_REFRESH_TOKEN',
+        statusCode: 401,
+      });
+    }
+
+    if (stored.revoked_at || stored.last_used_at) {
+      const identity = await getIdentityContext(client, stored.user_id);
+      await revokeRefreshTokenFamily(client, stored.token_family_id);
+      await revokeAllRefreshTokensForUser(client, stored.user_id);
+      await writeAuditLog(client, {
+        actorUserId: stored.user_id,
+        sellerId: identity?.sellerId,
+        action: 'auth.refresh_token_reuse_detected',
+        resourceType: 'refresh_token_family',
+        metadata: { familyId: stored.token_family_id },
+        ipHash: context.ipAddress ? sha256(context.ipAddress) : null,
+        userAgent: context.userAgent,
+      });
+      await recordRefreshReuseFraud(client, stored.user_id, identity?.sellerId, context);
+      return { reuseDetected: true };
+    }
+
+    if (stored.expires_at <= new Date()) {
       throw new AppError('Refresh token is invalid or expired.', {
         code: 'INVALID_REFRESH_TOKEN',
         statusCode: 401,
@@ -237,8 +284,23 @@ export async function refreshSession(refreshTokenValue, context = {}) {
       });
     }
 
-    await markRefreshTokenUsed(client, stored.id);
-    await revokeRefreshToken(client, stored.id);
+    const rotated = await rotateRefreshToken(client, stored.id);
+    if (!rotated) {
+      await revokeRefreshTokenFamily(client, stored.token_family_id);
+      await revokeAllRefreshTokensForUser(client, stored.user_id);
+      const identity = await getIdentityContext(client, stored.user_id);
+      await writeAuditLog(client, {
+        actorUserId: stored.user_id,
+        sellerId: identity?.sellerId,
+        action: 'auth.refresh_token_reuse_detected',
+        resourceType: 'refresh_token_family',
+        metadata: { familyId: stored.token_family_id },
+        ipHash: context.ipAddress ? sha256(context.ipAddress) : null,
+        userAgent: context.userAgent,
+      });
+      await recordRefreshReuseFraud(client, stored.user_id, identity?.sellerId, context);
+      return { reuseDetected: true };
+    }
 
     const identity = await getIdentityContext(client, user.id);
     const accessToken = createAccessToken(identity);
@@ -246,6 +308,7 @@ export async function refreshSession(refreshTokenValue, context = {}) {
 
     await createRefreshTokenRow(client, {
       userId: user.id,
+      tokenFamilyId: stored.token_family_id,
       tokenHash: refresh.tokenHash,
       expiresAt: refresh.expiresAt,
       userAgent: context.userAgent,
@@ -258,7 +321,15 @@ export async function refreshSession(refreshTokenValue, context = {}) {
       refreshToken: refresh.token,
       refreshExpiresAt: refresh.expiresAt,
     };
-  });
+  }, systemContext);
+
+  if (result.reuseDetected) {
+    throw new AppError('This session has expired. Sign in again.', {
+      code: 'REFRESH_TOKEN_REUSE_DETECTED',
+      statusCode: 401,
+    });
+  }
+  return result;
 }
 
 export async function logout(refreshTokenValue) {
@@ -268,7 +339,7 @@ export async function logout(refreshTokenValue) {
 
   await withTransaction(async (client) => {
     await revokeRefreshTokenByHash(client, hashRefreshToken(refreshTokenValue));
-  });
+  }, systemContext);
 }
 
 export async function verifyEmail(token) {
@@ -290,7 +361,7 @@ export async function verifyEmail(token) {
     });
 
     return sanitizeUser(user);
-  });
+  }, systemContext);
 }
 
 export async function requestPasswordReset(email, context = {}) {
@@ -307,10 +378,12 @@ export async function requestPasswordReset(email, context = {}) {
       expiresAt: reset.expiresAt,
     });
 
+    const identity = await getIdentityContext(client, user.id);
+
     await enqueueJob(client, {
       queue: 'email',
       jobType: 'auth.password_reset',
-      sellerId: null,
+      sellerId: identity?.sellerId || null,
       idempotencyKey: `password-reset:${user.id}:${reset.tokenHash}`,
       payload: {
         userId: user.id,
@@ -327,7 +400,7 @@ export async function requestPasswordReset(email, context = {}) {
       ipHash: context.ipAddress ? sha256(context.ipAddress) : null,
       userAgent: context.userAgent,
     });
-  });
+  }, systemContext);
 }
 
 export async function resetPassword(input, context = {}) {
@@ -352,13 +425,13 @@ export async function resetPassword(input, context = {}) {
       ipHash: context.ipAddress ? sha256(context.ipAddress) : null,
       userAgent: context.userAgent,
     });
-  });
+  }, systemContext);
 }
 
 export async function changePassword(userId, input, context = {}) {
   await withTransaction(async (client) => {
-    const user = await findUserByEmail(client, context.email);
-    if (!user || user.id !== userId || !(await verifyPassword(input.currentPassword, user.password_hash))) {
+    const user = await findUserById(client, userId);
+    if (!user || !(await verifyPassword(input.currentPassword, user.password_hash))) {
       throw new AppError('Current password is incorrect.', {
         code: 'INVALID_CURRENT_PASSWORD',
         statusCode: 400,
@@ -375,17 +448,14 @@ export async function changePassword(userId, input, context = {}) {
       ipHash: context.ipAddress ? sha256(context.ipAddress) : null,
       userAgent: context.userAgent,
     });
-  });
+  }, context.dbContext || systemContext);
 }
 
-export async function listUserSessions(userId) {
-  return withTransaction(async (client) => listSessionsForUser(client, userId), {
-    userId,
-    role: 'customer',
-  });
+export async function listUserSessions(userId, identity) {
+  return withTransaction(async (client) => listSessionsForUser(client, userId), identity);
 }
 
-export async function revokeUserSession(userId, tokenId) {
+export async function revokeUserSession(userId, tokenId, identity) {
   return withTransaction(async (client) => {
     const revoked = await revokeSessionForUser(client, userId, tokenId);
     if (!revoked) {
@@ -394,19 +464,35 @@ export async function revokeUserSession(userId, tokenId) {
         statusCode: 404,
       });
     }
-  });
+  }, identity);
 }
 
-async function recordFailedLogin(client, email, context) {
+async function recordFailedLogin(client, user, email, context) {
+  const ipHash = context.ipAddress ? sha256(context.ipAddress) : null;
+  if (user) {
+    await client.query(
+      `INSERT INTO fraud_events (user_id, seller_id, event_type, risk_score, ip_hash, device_hash, metadata)
+       VALUES ($1, NULL, 'failed_login', 15, $2, NULL, $3)`,
+      [user.id, ipHash, JSON.stringify({ userAgent: context.userAgent || null })],
+    );
+    return;
+  }
+
   await client.query(
-    `
-      INSERT INTO fraud_events (user_id, seller_id, event_type, risk_score, ip_hash, device_hash, metadata)
-      VALUES (NULL, NULL, 'failed_login', 15, $1, NULL, $2)
-    `,
-    [
-      context.ipAddress ? sha256(context.ipAddress) : null,
-      JSON.stringify({ email: email.toLowerCase(), userAgent: context.userAgent || null }),
-    ],
+    `INSERT INTO login_attempt_aggregates (ip_hash, email_hash)
+     VALUES (COALESCE($1, 'unknown'), $2)
+     ON CONFLICT (attempt_day, ip_hash, email_hash)
+     DO UPDATE SET attempts = LEAST(login_attempt_aggregates.attempts + 1, 100), updated_at = now()`,
+    [ipHash, sha256(email.toLowerCase())],
+  );
+}
+
+async function recordRefreshReuseFraud(client, userId, sellerId, context) {
+  await client.query(
+    `INSERT INTO fraud_events (user_id, seller_id, event_type, risk_score, ip_hash, metadata)
+     VALUES ($1, $2, 'refresh_token_reuse', 90, $3, $4)`,
+    [userId, sellerId || null, context.ipAddress ? sha256(context.ipAddress) : null,
+      JSON.stringify({ userAgent: context.userAgent || null })],
   );
 }
 

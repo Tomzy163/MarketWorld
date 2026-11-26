@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import pino from 'pino';
 import pinoHttp from 'pino-http';
 import { env } from './env.js';
@@ -11,7 +12,11 @@ export const logger = pino({
       'res.headers["set-cookie"]',
       '*.password',
       '*.passwordHash',
+      '*.*.password',
       '*.token',
+      '*.*.token',
+      '*.refreshToken',
+      '*.*.refreshToken',
       '*.tokenHash',
       '*.authorization',
       '*.cookie',
@@ -26,7 +31,7 @@ export const logger = pino({
 
 export const httpLogger = pinoHttp({
   logger,
-  genReqId: (request) => request.id,
+  genReqId: (request) => request.id || randomUUID(),
   customProps: (request) => ({
     requestId: request.id,
     userId: request.auth?.user?.id,

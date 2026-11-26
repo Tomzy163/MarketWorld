@@ -33,7 +33,7 @@ export function registerSocketServer(httpServer) {
     socket.join(`user:${identity.user.id}:notifications`);
 
     if (identity.sellerId) {
-      socket.join(`seller:${identity.sellerId}:presence`);
+      socket.join(`seller:${identity.sellerId}:support`);
     }
 
     socket.on('conversation:join', async (payload, acknowledge) => {

@@ -1,14 +1,13 @@
 import { defineStore } from 'pinia';
 import { authService } from '../services/auth.service.js';
 
-const tokenKey = 'marketworld.access-token';
-
 export const useAuthStore = defineStore('auth', {
   state: () => ({
     user: null,
     sellerId: null,
     customerId: null,
-    accessToken: sessionStorage.getItem(tokenKey),
+    accessToken: null,
+    initialized: false,
     loading: false,
   }),
   getters: {
@@ -30,17 +29,23 @@ export const useAuthStore = defineStore('auth', {
       this.sellerId = data.sellerId;
       this.customerId = data.customerId;
       this.accessToken = data.accessToken;
-      sessionStorage.setItem(tokenKey, data.accessToken);
+      this.initialized = true;
+    },
+    async refreshAccessToken() {
+      const data = await authService.refresh();
+      if (!data?.accessToken || !data.user) return null;
+      this.setSession(data);
+      return data.accessToken;
     },
     async restore() {
-      if (!this.accessToken) return;
+      if (this.initialized) return;
       try {
-        const data = await authService.me(this.accessToken);
-        this.user = data.user;
-        this.sellerId = data.sellerId;
-        this.customerId = data.customerId;
+        const accessToken = await this.refreshAccessToken();
+        if (!accessToken) this.clearSession();
       } catch {
         this.clearSession();
+      } finally {
+        this.initialized = true;
       }
     },
     async logout() {
@@ -55,7 +60,7 @@ export const useAuthStore = defineStore('auth', {
       this.sellerId = null;
       this.customerId = null;
       this.accessToken = null;
-      sessionStorage.removeItem(tokenKey);
+      this.initialized = true;
     },
   },
 });

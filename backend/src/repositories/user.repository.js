@@ -16,7 +16,7 @@ export async function findUserByEmail(client, email) {
 export async function findUserById(client, id) {
   const result = await client.query(
     `
-      SELECT id, email, phone, first_name, last_name, role, status,
+      SELECT id, email, phone, password_hash, first_name, last_name, role, status,
              email_verified_at, last_login_at, created_at, updated_at
       FROM users
       WHERE id = $1

@@ -1,11 +1,11 @@
 export async function createRefreshToken(client, input) {
   const result = await client.query(
     `
-      INSERT INTO refresh_tokens (user_id, token_hash, expires_at, user_agent, ip_hash)
-      VALUES ($1, $2, $3, $4, $5)
-      RETURNING id, user_id, expires_at, created_at, last_used_at
+      INSERT INTO refresh_tokens (user_id, token_hash, expires_at, user_agent, ip_hash, token_family_id)
+      VALUES ($1, $2, $3, $4, $5, COALESCE($6, gen_random_uuid()))
+      RETURNING id, user_id, expires_at, created_at, last_used_at, token_family_id
     `,
-    [input.userId, input.tokenHash, input.expiresAt, input.userAgent || null, input.ipHash || null],
+    [input.userId, input.tokenHash, input.expiresAt, input.userAgent || null, input.ipHash || null, input.tokenFamilyId || null],
   );
 
   return result.rows[0];
@@ -14,12 +14,11 @@ export async function createRefreshToken(client, input) {
 export async function findUsableRefreshToken(client, tokenHash) {
   const result = await client.query(
     `
-      SELECT id, user_id, token_hash, expires_at, revoked_at, created_at, last_used_at
+      SELECT id, user_id, token_hash, expires_at, revoked_at, created_at, last_used_at, token_family_id
       FROM refresh_tokens
       WHERE token_hash = $1
-        AND revoked_at IS NULL
-        AND expires_at > now()
       LIMIT 1
+      FOR UPDATE
     `,
     [tokenHash],
   );
@@ -27,14 +26,31 @@ export async function findUsableRefreshToken(client, tokenHash) {
   return result.rows[0] || null;
 }
 
-export async function markRefreshTokenUsed(client, tokenId) {
-  await client.query('UPDATE refresh_tokens SET last_used_at = now() WHERE id = $1', [tokenId]);
+export async function rotateRefreshToken(client, tokenId) {
+  const result = await client.query(
+    `UPDATE refresh_tokens
+     SET last_used_at = now(), revoked_at = now()
+     WHERE id = $1 AND revoked_at IS NULL AND last_used_at IS NULL AND expires_at > now()
+     RETURNING id, user_id, token_family_id`,
+    [tokenId],
+  );
+  return result.rows[0] || null;
 }
 
-export async function revokeRefreshToken(client, tokenId) {
-  await client.query('UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1', [
-    tokenId,
-  ]);
+export async function findRefreshTokenByHash(client, tokenHash) {
+  const result = await client.query(
+    `SELECT id, user_id, expires_at, revoked_at, last_used_at, token_family_id
+     FROM refresh_tokens WHERE token_hash = $1 LIMIT 1 FOR UPDATE`,
+    [tokenHash],
+  );
+  return result.rows[0] || null;
+}
+
+export async function revokeRefreshTokenFamily(client, familyId) {
+  await client.query(
+    'UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, now()) WHERE token_family_id = $1',
+    [familyId],
+  );
 }
 
 export async function revokeRefreshTokenByHash(client, tokenHash) {

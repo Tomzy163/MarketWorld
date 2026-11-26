@@ -1,16 +1,49 @@
 <template>
-  <header class="app-header">
-    <RouterLink class="brand" to="/">{{ config.name }}</RouterLink>
-    <nav aria-label="Primary navigation">
-      <RouterLink to="/">Home</RouterLink>
-      <RouterLink to="/store/demo-store">Storefront</RouterLink>
-      <RouterLink v-if="auth.isAuthenticated" to="/dashboard">Dashboard</RouterLink>
+  <header class="public-header">
+    <RouterLink
+      class="brand-lockup"
+      to="/"
+      :aria-label="`${config.name} home`"
+    >
+      <span
+        class="brand-mark"
+        aria-hidden="true"
+      >M</span>
+      <span><span class="brand-name">{{ config.name }}</span><span class="brand-subtitle">{{ config.subtitle }}</span></span>
+    </RouterLink>
+    <nav
+      class="public-nav"
+      aria-label="Account navigation"
+    >
+      <RouterLink
+        v-if="auth.isAuthenticated"
+        to="/dashboard"
+      >
+        Workspace
+      </RouterLink>
+      <RouterLink
+        v-else
+        to="/login"
+      >
+        Sign in
+      </RouterLink>
+      <CartSummary />
+      <RouterLink
+        v-if="!auth.isAuthenticated && config.features.registration"
+        class="button"
+        to="/register"
+      >
+        Create account
+      </RouterLink>
+      <button
+        v-if="auth.isAuthenticated"
+        class="button button-secondary"
+        type="button"
+        @click="signOut"
+      >
+        Sign out
+      </button>
     </nav>
-    <div class="header-actions">
-      <span v-if="cart.count" class="cart-count" aria-label="Cart items">{{ cart.count }}</span>
-      <RouterLink v-if="!auth.isAuthenticated" class="button subtle" to="/login">Sign in</RouterLink>
-      <button v-else class="button subtle" type="button" @click="signOut">Sign out</button>
-    </div>
   </header>
 </template>
 
@@ -18,13 +51,16 @@
 import { useRouter } from 'vue-router';
 import { appConfig as config } from '../../app/config.js';
 import { useAuthStore } from '../../stores/auth.store.js';
-import { useCartStore } from '../../stores/cart.store.js';
+import CartSummary from './CartSummary.vue';
 
 const router = useRouter();
 const auth = useAuthStore();
-const cart = useCartStore();
 async function signOut() {
-  await auth.logout();
-  router.push('/');
+  try {
+    await auth.logout();
+  } catch {
+    /* The local session is cleared even when the service is unreachable. */
+  }
+  router.replace('/');
 }
 </script>

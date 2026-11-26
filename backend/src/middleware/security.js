@@ -11,7 +11,10 @@ export function applySecurityMiddleware(app) {
   }
 
   app.disable('x-powered-by');
-  app.use(helmet());
+  app.use(helmet({
+    crossOriginResourcePolicy: { policy: 'same-origin' },
+    referrerPolicy: { policy: 'no-referrer' },
+  }));
   app.use(
     cors({
       credentials: true,
@@ -22,7 +25,7 @@ export function applySecurityMiddleware(app) {
         }
 
         callback(
-          new AppError('Origin is not allowed by CORS policy.', {
+            new AppError('Request origin is not allowed.', {
             code: 'CORS_ORIGIN_DENIED',
             statusCode: 403,
           }),
@@ -30,7 +33,14 @@ export function applySecurityMiddleware(app) {
       },
     }),
   );
-  app.use(express.json({ limit: env.JSON_BODY_LIMIT }));
+  app.use(express.json({
+    limit: env.JSON_BODY_LIMIT,
+    verify(request, _response, buffer) {
+      if (request.originalUrl.split('?')[0] === `${env.API_PREFIX}/webhooks/paystack`) {
+        request.rawBody = Buffer.from(buffer);
+      }
+    },
+  }));
   app.use(express.urlencoded({ extended: false, limit: env.JSON_BODY_LIMIT }));
   app.use(cookieParser());
 }

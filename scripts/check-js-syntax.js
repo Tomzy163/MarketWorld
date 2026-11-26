@@ -15,7 +15,7 @@ const failures = [];
 for (const file of files) {
   const result = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
   if (result.status !== 0) {
-    failures.push(`${file}\n${result.stderr}`);
+    failures.push(`${file}\n${result.error?.message || result.stderr || result.stdout || `node --check exited with ${result.status}`}`);
   }
 }
 

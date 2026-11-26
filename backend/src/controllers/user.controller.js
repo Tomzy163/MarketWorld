@@ -28,7 +28,7 @@ export const updateMeController = asyncHandler(async (request, response) => {
 
 export const changePasswordController = asyncHandler(async (request, response) => {
   await changePassword(request.auth.user.id, request.validated.body, {
-    email: request.auth.user.email,
+    dbContext: request.dbContext,
     ipAddress: request.ip,
     userAgent: request.get('user-agent'),
   });
@@ -36,11 +36,11 @@ export const changePasswordController = asyncHandler(async (request, response) =
 });
 
 export const sessionsController = asyncHandler(async (request, response) => {
-  const sessions = await listUserSessions(request.auth.user.id);
+  const sessions = await listUserSessions(request.auth.user.id, request.dbContext);
   return ok(response, { sessions });
 });
 
 export const revokeSessionController = asyncHandler(async (request, response) => {
-  await revokeUserSession(request.auth.user.id, request.validated.params.id);
+  await revokeUserSession(request.auth.user.id, request.validated.params.id, request.dbContext);
   return noContent(response);
 });

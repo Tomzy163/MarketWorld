@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { randomUUID } from 'node:crypto';
 import { addDays } from '@marketworld/shared';
 import { env, requireRuntimeSecret } from '../../config/env.js';
 import { createOpaqueToken, sha256 } from '../../utils/crypto.js';
@@ -7,6 +8,7 @@ export function createAccessToken(identity) {
   return jwt.sign(
     {
       sub: identity.user.id,
+      jti: randomUUID(),
       role: identity.user.role,
       sellerId: identity.sellerId || undefined,
       customerId: identity.customerId || undefined,
